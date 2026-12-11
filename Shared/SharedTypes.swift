@@ -41,10 +41,18 @@ struct CookingStep: Codable, Identifiable {
 }
 
 struct DailyPlan: Codable {
+    /// The app's promise: one adult cooks all three meals in one session of at most this long.
+    static let sessionLimitMinutes = 30
+
     let date: Date
     let meals: [Meal]
     let cookingFlow: [CookingStep]
     let totalCookingTimeMinutes: Int
+
+    /// Real length of a cooking flow: the sum of its steps.
+    static func totalMinutes(of flow: [CookingStep]) -> Int {
+        flow.reduce(0) { $0 + $1.durationMinutes }
+    }
 
     var breakfast: Meal? { meals.first { $0.type == .breakfast } }
     var lunch: Meal? { meals.first { $0.type == .lunch } }

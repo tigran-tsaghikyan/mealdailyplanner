@@ -66,9 +66,9 @@ final class DailyPlanViewModel: ObservableObject {
     private func generateTodaysPlan() async {
         let profile = storage.loadProfile()
 
-        // 1️⃣ Try OpenAI API
-        if let meals = try? await apiService.generateMeals(profile: profile) {
-            let plan = buildPlan(meals: meals, date: Date(), profile: profile)
+        // 1️⃣ Try OpenAI API — kept only if the whole session really fits 30 min
+        if let meals = try? await apiService.generateMeals(profile: profile),
+           let plan = buildPlan(meals: meals, date: Date(), profile: profile) {
             storage.saveDailyPlan(plan)
             dailyPlan = plan
             generatedLocally = false
@@ -88,30 +88,43 @@ final class DailyPlanViewModel: ObservableObject {
 
     // MARK: - Build DailyPlan from API meals
 
-    private func buildPlan(meals: [Meal], date: Date, profile: UserProfile) -> DailyPlan {
-        // Reuse existing cooking flow generator with a neutral multiplier
-        // (API meals already have correct ingredient amounts for the family)
+    /// Returns nil when the AI plan breaks the 30-minute promise, so the caller
+    /// falls back to the local planner (which always fits).
+    private func buildPlan(meals: [Meal], date: Date, profile: UserProfile) -> DailyPlan? {
+        // API meals already have correct ingredient amounts for the family
         let cookingFlow = buildCookingFlow(from: meals)
-        let totalTime = meals.reduce(0) { $0 + $1.prepTimeMinutes }
+        let flowTotal = DailyPlan.totalMinutes(of: cookingFlow)
+        let prepTotal = meals.reduce(0) { $0 + $1.prepTimeMinutes }
+
+        guard meals.count == 3,
+              meals.allSatisfy({ $0.prepTimeMinutes > 0 }),
+              max(flowTotal, prepTotal) <= DailyPlan.sessionLimitMinutes else {
+            return nil
+        }
 
         return DailyPlan(
             date: date,
             meals: meals,
             cookingFlow: cookingFlow,
-            totalCookingTimeMinutes: min(totalTime, 30)
+            totalCookingTimeMinutes: flowTotal
         )
     }
 
+    /// One step list for the whole session. Each meal's prep time is split across
+    /// its steps so the steps add up to exactly that prep time.
     private func buildCookingFlow(from meals: [Meal]) -> [CookingStep] {
         var steps: [CookingStep] = []
         var stepNumber = 1
 
         for meal in meals {
-            for step in meal.steps {
+            let count = max(meal.steps.count, 1)
+            let base = meal.prepTimeMinutes / count
+            let extra = meal.prepTimeMinutes % count
+            for (index, step) in meal.steps.enumerated() {
                 steps.append(CookingStep(
                     stepNumber: stepNumber,
                     description: "[\(meal.type.rawValue)] \(step)",
-                    durationMinutes: max(1, meal.prepTimeMinutes / max(meal.steps.count, 1))
+                    durationMinutes: max(1, base + (index < extra ? 1 : 0))
                 ))
                 stepNumber += 1
             }
